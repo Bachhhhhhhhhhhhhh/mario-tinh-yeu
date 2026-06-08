@@ -1,0 +1,2065 @@
+#!/usr/bin/env python3
+"""
+Mario Tình Yêu - A Romantic Retro Platformer
+Complete single-file Pygame game (Python 3 + Pygame 2.5+)
+ 
+Run:
+    pip install pygame
+    python mario_tinh_yeu.py
+ 
+Design goals:
+- Feels like classic Mario (tight, responsive variable-height jump)
+- Extremely cute romantic pastel pixel-art style made entirely with pygame.draw
+- Full 3 levels + final boss + gorgeous non-interactive ending
+- Clean OOP: Player, Enemy, Platform, PowerUp, Particle, Level, Game
+- sprite.Group used for everything that needs collision/render batching
+- Smooth camera, particles everywhere, satisfying feedback
+ 
+All drawing comments marked with "# REPLACE LATER" for future sprite sheets.
+"""
+ 
+import math
+import random
+import sys
+from enum import Enum, auto
+ 
+import pygame
+ 
+# =============================================================================
+# CONSTANTS & PALETTE
+# =============================================================================
+WIDTH, HEIGHT = 800, 600
+FPS = 60
+TILE = 32  # base "pixel" unit feel
+ 
+# Romantic pastel + classic Mario palette
+COLORS = {
+    # Mario classic
+    'mario_red': (220, 40, 40),
+    'mario_blue': (40, 80, 200),
+    'mario_skin': (255, 200, 150),
+    'mario_brown': (140, 90, 40),
+    # Romantic additions
+    'hot_pink': (255, 105, 180),      # #FF69B4
+    'soft_pink': (255, 133, 162),     # #FF85A2
+    'light_purple': (230, 190, 255),
+    'pastel_yellow': (255, 245, 180),
+    'pastel_gold': (255, 215, 120),
+    'heart_red': (255, 70, 100),
+    'sky_blue': (135, 206, 250),
+    'sky_pink': (255, 200, 220),
+    'sunset_orange': (255, 160, 120),
+    'sunset_purple': (180, 130, 200),
+    'grass_green': (90, 180, 90),
+    'dark_green': (40, 120, 60),
+    'choco_brown': (120, 70, 40),
+    'cave_dark': (60, 50, 70),
+    'white': (255, 255, 255),
+    'black': (20, 20, 30),
+    'gold': (255, 215, 0),
+    'rainbow': [(255, 100, 100), (255, 200, 100), (150, 255, 150),
+                (100, 200, 255), (200, 100, 255), (255, 150, 220)],
+}
+ 
+GRAVITY = 0.65
+MAX_FALL = 12.0
+FRICTION = 0.82
+AIR_FRICTION = 0.95
+RUN_SPEED = 5.8
+WALK_SPEED = 3.4
+JUMP_VEL = -13.5          # Strong but controllable
+JUMP_CUT = 0.45           # How much we cut upward velocity when button released
+COYOTE_TIME = 6           # frames
+JUMP_BUFFER = 5           # frames
+ 
+# =============================================================================
+# HELPER DRAWING FUNCTIONS (Pixel-art style using primitives)
+# All marked for future sprite replacement
+# =============================================================================
+ 
+def draw_heart(surface, cx, cy, size, color, outline=True):
+    """Cute pixel heart using two circles + triangle. REPLACE LATER with sprite."""
+    s = size
+    # Two top lobes
+    pygame.draw.circle(surface, color, (int(cx - s*0.28), int(cy - s*0.15)), int(s*0.38))
+    pygame.draw.circle(surface, color, (int(cx + s*0.28), int(cy - s*0.15)), int(s*0.38))
+    # Bottom point
+    points = [(cx - s*0.65, cy - s*0.05),
+              (cx, cy + s*0.72),
+              (cx + s*0.65, cy - s*0.05)]
+    pygame.draw.polygon(surface, color, points)
+    if outline:
+        pygame.draw.circle(surface, COLORS['black'], (int(cx - s*0.28), int(cy - s*0.15)), int(s*0.38), 2)
+        pygame.draw.circle(surface, COLORS['black'], (int(cx + s*0.28), int(cy - s*0.15)), int(s*0.38), 2)
+        pygame.draw.polygon(surface, COLORS['black'], points, 2)
+ 
+ 
+def draw_rose_petal(surface, x, y, size, color, angle=0):
+    """Falling rose petal. REPLACE LATER."""
+    s = size
+    surf = pygame.Surface((int(s*2.2), int(s*2.2)), pygame.SRCALPHA)
+    cx, cy = s*1.1, s*1.1
+    pygame.draw.ellipse(surf, color, (cx-s*0.9, cy-s*0.45, s*1.8, s*0.9))
+    # vein
+    pygame.draw.line(surf, (200, 80, 120), (cx-s*0.5, cy), (cx+s*0.5, cy), 1)
+    rotated = pygame.transform.rotate(surf, angle)
+    surface.blit(rotated, (x - rotated.get_width()//2, y - rotated.get_height()//2))
+ 
+ 
+def draw_sparkle(surface, x, y, size, color, phase):
+    """Twinkling sparkle. REPLACE LATER."""
+    s = size * (0.6 + 0.4 * math.sin(phase * 6))
+    for i in range(4):
+        ang = phase * 3 + i * math.pi / 2
+        ex = x + math.cos(ang) * s * 1.3
+        ey = y + math.sin(ang) * s * 0.7
+        pygame.draw.line(surface, color, (x, y), (ex, ey), max(1, int(s*0.18)))
+ 
+ 
+def draw_mario(surface, px, py, w, h, facing=1, is_big=False, has_flower=False, star_timer=0, frame=0, on_ground=True):
+    """
+    Draw Mario with romantic twist.
+    - Red cap with tiny embroidered pink heart
+    - Blue overalls
+    - When has_flower or star: heart aura + blush
+    REPLACE LATER: Load mario_small.png / mario_big.png / mario_love.png
+    """
+    scale = 1.0 if not is_big else 1.35
+    bw = int(w * scale)
+    bh = int(h * scale)
+    x = px - bw // 2
+    y = py - bh
+ 
+    # Star rainbow flashing body
+    if star_timer > 0:
+        body_color = COLORS['rainbow'][int(star_timer * 0.3) % len(COLORS['rainbow'])]
+    else:
+        body_color = COLORS['mario_red']
+ 
+    # === LEGS (overalls) ===
+    leg_offset = int(math.sin(frame * 0.35) * 2) if on_ground and abs(frame) > 0.1 else 0
+    leg_w = max(5, bw // 4)
+    pygame.draw.rect(surface, COLORS['mario_blue'], (x + bw*0.15, y + bh*0.65, leg_w, bh*0.35))
+    pygame.draw.rect(surface, COLORS['mario_blue'], (x + bw*0.55, y + bh*0.65 + leg_offset, leg_w, bh*0.35))
+ 
+    # === BODY (overalls + shirt) ===
+    body_y = y + bh*0.32
+    pygame.draw.rect(surface, COLORS['mario_blue'], (x + bw*0.12, body_y, bw*0.76, bh*0.38))
+    # Shirt under
+    pygame.draw.rect(surface, body_color, (x + bw*0.18, body_y + 4, bw*0.64, bh*0.28))
+ 
+    # === ARMS ===
+    arm_swing = math.sin(frame * 0.4) * 3 if on_ground else 4
+    pygame.draw.rect(surface, body_color, (x + 2, body_y + 6 + arm_swing, bw*0.18, bh*0.22))
+    pygame.draw.rect(surface, body_color, (x + bw - bw*0.18 - 2, body_y + 6 - arm_swing, bw*0.18, bh*0.22))
+ 
+    # === HEAD ===
+    head_x = x + bw*0.18
+    head_y = y + bh*0.12
+    head_w = bw * 0.64
+    pygame.draw.ellipse(surface, COLORS['mario_skin'], (head_x, head_y, head_w, bh*0.38))
+ 
+    # === CAP (red with tiny heart embroidery) ===
+    cap_y = head_y - 2
+    pygame.draw.rect(surface, COLORS['mario_red'], (head_x - 1, cap_y, head_w + 2, bh*0.22))
+    pygame.draw.ellipse(surface, COLORS['mario_red'], (head_x - 3, cap_y - 4, head_w + 6, bh*0.28))
+    # Visor
+    pygame.draw.rect(surface, (180, 30, 30), (head_x + head_w*0.15, cap_y + bh*0.12, head_w*0.7, 5))
+    # Tiny pink heart on cap (the romantic detail)
+    draw_heart(surface, head_x + head_w*0.5, cap_y + 7, 5, COLORS['hot_pink'], outline=False)
+ 
+    # === EYES + MUSTACHE (classic Mario) ===
+    eye_off = 3 * facing
+    pygame.draw.circle(surface, COLORS['black'], (head_x + head_w*0.32 + eye_off, head_y + bh*0.18), 2)
+    pygame.draw.circle(surface, COLORS['black'], (head_x + head_w*0.62 + eye_off, head_y + bh*0.18), 2)
+    # mustache
+    pygame.draw.arc(surface, COLORS['mario_brown'],
+                    (head_x + head_w*0.25, head_y + bh*0.26, head_w*0.5, 10), 0.2, math.pi - 0.2, 2)
+ 
+    # === LOVE AURA when powered by flower or star ===
+    if has_flower or star_timer > 0:
+        aura_alpha = 120 + int(40 * math.sin(frame * 0.6))
+        aura_surf = pygame.Surface((bw + 24, bh + 24), pygame.SRCALPHA)
+        for i in range(3):
+            r = 10 + i * 6 + int(math.sin(frame * 0.4 + i) * 2)
+            pygame.draw.ellipse(aura_surf, (*COLORS['hot_pink'][:3], max(30, aura_alpha - i*35)),
+                                (12 - i*2, 12 - i*2, bw + 24 - (12-i*2)*2, bh + 24 - (12-i*2)*2), 2)
+        surface.blit(aura_surf, (x - 12, y - 12 - (4 if star_timer > 0 else 0)))
+ 
+    # Blush when powered
+    if has_flower:
+        pygame.draw.circle(surface, COLORS['soft_pink'], (head_x + head_w*0.28, head_y + bh*0.24), 3)
+        pygame.draw.circle(surface, COLORS['soft_pink'], (head_x + head_w*0.68, head_y + bh*0.24), 3)
+ 
+ 
+def draw_peach(surface, px, py, w, h, frame=0, holding_hands=False):
+    """Princess Peach with heart-themed dress and crown. REPLACE LATER with peach.png"""
+    x = px - w // 2
+    y = py - h
+ 
+    # Dress (pink with heart pattern)
+    dress_color = COLORS['hot_pink']
+    pygame.draw.polygon(surface, dress_color,
+                        [(x + 6, y + h*0.38),
+                         (x + w - 6, y + h*0.38),
+                         (x + w + 8, y + h),
+                         (x - 8, y + h)])
+    # Heart patterns on dress
+    for i in range(3):
+        hx = x + 10 + i * 11
+        hy = y + h*0.55 + (i % 2) * 6
+        draw_heart(surface, hx, hy, 4, COLORS['white'], outline=False)
+ 
+    # Torso / arms
+    pygame.draw.rect(surface, COLORS['soft_pink'], (x + w*0.25, y + h*0.22, w*0.5, h*0.22))
+ 
+    # Head
+    pygame.draw.ellipse(surface, COLORS['mario_skin'], (x + w*0.22, y + h*0.05, w*0.56, h*0.28))
+ 
+    # Blonde hair (flowing)
+    hair_y = y + 2
+    pygame.draw.ellipse(surface, COLORS['pastel_gold'], (x + w*0.12, hair_y, w*0.76, h*0.32))
+    pygame.draw.ellipse(surface, (240, 200, 90), (x + w*0.08, hair_y + 4, w*0.3, h*0.25))
+    pygame.draw.ellipse(surface, (240, 200, 90), (x + w*0.62, hair_y + 4, w*0.3, h*0.25))
+ 
+    # Crown with heart instead of jewel
+    crown_pts = [(x + w*0.28, y + 4), (x + w*0.38, y - 8), (x + w*0.5, y + 2),
+                 (x + w*0.62, y - 8), (x + w*0.72, y + 4)]
+    pygame.draw.polygon(surface, COLORS['pastel_gold'], crown_pts)
+    draw_heart(surface, x + w*0.5, y - 3, 5, COLORS['heart_red'], outline=False)
+ 
+    # Eyes + cute mouth
+    pygame.draw.circle(surface, COLORS['black'], (x + w*0.38, y + h*0.15), 2)
+    pygame.draw.circle(surface, COLORS['black'], (x + w*0.62, y + h*0.15), 2)
+    pygame.draw.arc(surface, COLORS['heart_red'], (x + w*0.38, y + h*0.18, w*0.24, 8), 0.1, 2.9, 2)
+ 
+    # Sparkles in hair
+    draw_sparkle(surface, x + w*0.25, y + 8, 3, COLORS['white'], frame * 0.8)
+    draw_sparkle(surface, x + w*0.75, y + 6, 2.5, COLORS['white'], frame * 1.1 + 1.2)
+ 
+    if holding_hands:
+        # Simple hand holding line
+        pygame.draw.line(surface, COLORS['mario_skin'], (x + 4, y + h*0.45),
+                         (x - 18, y + h*0.48), 3)
+ 
+ 
+def draw_bowser(surface, px, py, w, h, phase=1, hurt_timer=0, frame=0):
+    """
+    Bowser the Heartbreaker.
+    Has a prominent glowing Heart Locket on chest (the weak point).
+    REPLACE LATER: bowser_heartbreaker.png sprites
+    """
+    x = px - w // 2
+    y = py - h
+ 
+    # Body (spiky turtle shell green)
+    body_col = (70, 140, 70)
+    pygame.draw.ellipse(surface, body_col, (x + 8, y + h*0.25, w - 16, h*0.6))
+    # Spikes on shell
+    for i in range(5):
+        sx = x + 14 + i * (w - 28) / 4
+        pygame.draw.polygon(surface, (50, 100, 50),
+                            [(sx, y + h*0.28), (sx - 6, y + h*0.12), (sx + 6, y + h*0.12)])
+ 
+    # Belly / chest
+    pygame.draw.ellipse(surface, (200, 180, 140), (x + 18, y + h*0.35, w - 36, h*0.42))
+ 
+    # Heart Locket (WEAK POINT - glowing)
+    locket_x = x + w * 0.5
+    locket_y = y + h * 0.48
+    locket_size = 18 + int(3 * math.sin(frame * 0.5))
+    glow = 80 + int(40 * math.sin(frame * 0.7)) if phase >= 3 or hurt_timer > 0 else 30
+    for i in range(3):
+        alpha = max(20, glow - i * 25)
+        pygame.draw.circle(surface, (*COLORS['hot_pink'][:3], alpha), (int(locket_x), int(locket_y)), locket_size + 6 - i*3)
+    draw_heart(surface, locket_x, locket_y, locket_size, COLORS['heart_red'] if hurt_timer <= 0 else COLORS['white'])
+ 
+    # Head
+    pygame.draw.ellipse(surface, (90, 160, 80), (x + w*0.2, y + 6, w*0.6, h*0.32))
+    # Horns
+    pygame.draw.polygon(surface, (60, 110, 60), [(x + 18, y + 10), (x + 4, y - 12), (x + 28, y + 6)])
+    pygame.draw.polygon(surface, (60, 110, 60), [(x + w - 18, y + 10), (x + w - 4, y - 12), (x + w - 28, y + 6)])
+ 
+    # Angry eyes (with jealous red tint)
+    eye_y = y + h * 0.14
+    pygame.draw.ellipse(surface, COLORS['black'], (x + w*0.28, eye_y, 10, 9))
+    pygame.draw.ellipse(surface, COLORS['black'], (x + w*0.58, eye_y, 10, 9))
+    # Eyebrows angry
+    pygame.draw.line(surface, COLORS['black'], (x + w*0.26, eye_y - 3), (x + w*0.42, eye_y + 1), 2)
+    pygame.draw.line(surface, COLORS['black'], (x + w*0.58, eye_y + 1), (x + w*0.74, eye_y - 3), 2)
+ 
+    # Mouth
+    pygame.draw.arc(surface, COLORS['black'], (x + w*0.32, y + h*0.22, w*0.36, 14), 0.3, 2.7, 2)
+ 
+    # Arms (claws)
+    pygame.draw.ellipse(surface, body_col, (x - 6, y + h*0.32, 18, 22))
+    pygame.draw.ellipse(surface, body_col, (x + w - 12, y + h*0.32, 18, 22))
+ 
+    if hurt_timer > 0:
+        # Hurt flash
+        pygame.draw.ellipse(surface, (*COLORS['white'][:3], 90), (x + 10, y + 10, w - 20, h - 20), 4)
+ 
+ 
+def draw_goomba(surface, px, py, w, h, frame=0, is_flying=False):
+    """Lovestruck Goomba with red bow and pink cheeks. REPLACE LATER."""
+    x = px - w // 2
+    y = py - h
+    # Body (round)
+    pygame.draw.ellipse(surface, (160, 100, 70), (x + 2, y + 6, w - 4, h - 10))
+    # Face
+    pygame.draw.ellipse(surface, (210, 160, 120), (x + 5, y + 8, w - 10, h * 0.55))
+    # Pink blush
+    pygame.draw.circle(surface, COLORS['soft_pink'], (x + 8, y + 14), 4)
+    pygame.draw.circle(surface, COLORS['soft_pink'], (x + w - 9, y + 14), 4)
+    # Eyes
+    pygame.draw.circle(surface, COLORS['black'], (x + w*0.32, y + 15), 2)
+    pygame.draw.circle(surface, COLORS['black'], (x + w*0.68, y + 15), 2)
+    # Red bow
+    pygame.draw.polygon(surface, COLORS['heart_red'], [(x + w*0.5, y + 4),
+                                                        (x + w*0.32, y + 10), (x + w*0.68, y + 10)])
+    # Feet
+    pygame.draw.ellipse(surface, (80, 50, 30), (x + 3, y + h - 8, w*0.32, 8))
+    pygame.draw.ellipse(surface, (80, 50, 30), (x + w*0.65, y + h - 8, w*0.32, 8))
+ 
+    if is_flying:
+        # Heart wings
+        draw_heart(surface, x + 2, y + h*0.35, 7, COLORS['hot_pink'], outline=False)
+        draw_heart(surface, x + w - 2, y + h*0.35, 7, COLORS['hot_pink'], outline=False)
+ 
+ 
+def draw_koopa(surface, px, py, w, h, frame=0, in_shell=False):
+    """Koopa with heart shell. REPLACE LATER."""
+    x = px - w // 2
+    y = py - h
+    if in_shell:
+        # Shell only
+        pygame.draw.ellipse(surface, (80, 160, 120), (x + 2, y + 4, w - 4, h - 8))
+        draw_heart(surface, px, py - 2, 6, COLORS['heart_red'], outline=False)
+    else:
+        # Body
+        pygame.draw.ellipse(surface, (90, 170, 90), (x + 4, y + 8, w - 8, h - 12))
+        # Shell with heart
+        pygame.draw.ellipse(surface, (70, 140, 130), (x + 6, y + 6, w - 12, h * 0.55))
+        draw_heart(surface, px, y + 14, 6, COLORS['heart_red'], outline=False)
+        # Head
+        pygame.draw.ellipse(surface, (140, 200, 100), (x + w*0.65 if True else x, y + 4, 18, 16))
+        pygame.draw.circle(surface, COLORS['black'], (x + w - 8, y + 10), 2)
+ 
+ 
+def draw_piranha(surface, px, py, w, h, frame=0, extended=1.0):
+    """Piranha Plant that cries heartbreak tears. REPLACE LATER."""
+    x = px - w // 2
+    y = py - h
+    stem_h = h * 0.55 * extended
+    # Stem
+    pygame.draw.rect(surface, (60, 150, 70), (x + w*0.38, y + h - stem_h, w*0.24, stem_h))
+    # Head
+    head_y = y + h - stem_h - 6
+    pygame.draw.ellipse(surface, (200, 60, 80), (x + 1, head_y, w - 2, 22))
+    # Teeth
+    for i in range(4):
+        pygame.draw.polygon(surface, COLORS['white'],
+                            [(x + 5 + i*5, head_y + 10), (x + 8 + i*5, head_y + 18), (x + 11 + i*5, head_y + 10)])
+    # Sad eyes (heartbreak)
+    pygame.draw.circle(surface, COLORS['black'], (x + 8, head_y + 6), 2)
+    pygame.draw.circle(surface, COLORS['black'], (x + w - 9, head_y + 6), 2)
+    # Single tear
+    if extended > 0.6:
+        tear_y = head_y + 14 + int(math.sin(frame * 0.6) * 2)
+        pygame.draw.circle(surface, (180, 220, 255), (x + w//2, tear_y), 2)
+ 
+ 
+def draw_thwomp(surface, px, py, w, h, angry=False, frame=0):
+    """Giant heart Thwomp. REPLACE LATER."""
+    x = px - w // 2
+    y = py - h
+    base_col = (220, 120, 150) if not angry else (200, 80, 110)
+    pygame.draw.rect(surface, base_col, (x + 2, y + 4, w - 4, h - 8), border_radius=6)
+    # Face
+    pygame.draw.rect(surface, (255, 200, 210), (x + 8, y + 12, w - 16, h - 26), border_radius=4)
+    # Eyes
+    eye_off = 2 if angry else 0
+    pygame.draw.rect(surface, COLORS['black'], (x + 11, y + 16 + eye_off, 7, 9))
+    pygame.draw.rect(surface, COLORS['black'], (x + w - 18, y + 16 + eye_off, 7, 9))
+    # Heart cracks / decoration
+    draw_heart(surface, px, y + h*0.55, 7, COLORS['white'], outline=False)
+    if angry:
+        pygame.draw.line(surface, (100, 30, 50), (x + 6, y + 6), (x + w - 6, y + 6), 3)
+ 
+ 
+def draw_mushroom(surface, px, py, size=18):
+    """Super Mushroom with heart-shaped top. REPLACE LATER: super_mushroom.png"""
+    x, y = px - size//2, py - size
+    # Stem
+    pygame.draw.rect(surface, (240, 220, 200), (x + size*0.3, y + size*0.45, size*0.4, size*0.55))
+    # Cap (heart shaped top)
+    pygame.draw.ellipse(surface, COLORS['heart_red'], (x - 1, y, size + 2, size*0.65))
+    draw_heart(surface, px, y + size*0.28, size*0.42, COLORS['heart_red'], outline=False)
+    # Spots
+    pygame.draw.circle(surface, COLORS['white'], (x + size*0.25, y + size*0.22), 2)
+    pygame.draw.circle(surface, COLORS['white'], (x + size*0.72, y + size*0.22), 2)
+ 
+ 
+def draw_love_flower(surface, px, py, frame=0):
+    """Love Flower - allows shooting hearts. REPLACE LATER: love_flower.png"""
+    x, y = px - 10, py - 18
+    # Stem
+    pygame.draw.line(surface, (50, 140, 60), (px, y + 16), (px, y + 28), 3)
+    # Petals (heart shaped)
+    for angle in range(0, 360, 72):
+        rad = math.radians(angle + math.sin(frame * 0.4) * 8)
+        ox = px + math.cos(rad) * 7
+        oy = y + 8 + math.sin(rad) * 4
+        draw_heart(surface, ox, oy, 5, COLORS['hot_pink'], outline=False)
+    # Center
+    pygame.draw.circle(surface, COLORS['pastel_yellow'], (px, y + 8), 4)
+    draw_heart(surface, px, y + 8, 3, COLORS['heart_red'], outline=False)
+ 
+ 
+def draw_love_star(surface, px, py, frame=0):
+    """Love Star powerup. REPLACE LATER."""
+    x, y = px, py - 12
+    points = []
+    for i in range(5):
+        ang = math.radians(i * 144 - 90 + math.sin(frame * 0.3) * 3)
+        points.append((x + math.cos(ang) * 11, y + math.sin(ang) * 11))
+        ang2 = math.radians(i * 144 - 90 + 72 + math.sin(frame * 0.3) * 3)
+        points.append((x + math.cos(ang2) * 5, y + math.sin(ang2) * 5))
+    pygame.draw.polygon(surface, COLORS['pastel_gold'], points)
+    draw_heart(surface, x, y, 4, COLORS['white'], outline=False)
+ 
+ 
+def draw_heart_projectile(surface, px, py, size=8, alpha=255):
+    """Player's love heart shot. REPLACE LATER."""
+    surf = pygame.Surface((size*2, size*2), pygame.SRCALPHA)
+    draw_heart(surf, size, size, size, (*COLORS['hot_pink'], alpha))
+    surface.blit(surf, (px - size, py - size))
+ 
+ 
+def draw_fireball(surface, px, py, size=7):
+    """Jealous Fireball (dark red/black). REPLACE LATER."""
+    pygame.draw.circle(surface, (80, 20, 20), (px, py), size)
+    pygame.draw.circle(surface, (200, 80, 40), (px, py), size - 2)
+    pygame.draw.circle(surface, (255, 200, 50), (px - 1, py - 2), 2)
+ 
+ 
+def draw_bubble(surface, px, py, size, phase):
+    """Love bubble that lifts player. REPLACE LATER."""
+    pygame.draw.circle(surface, (255, 180, 220, 140), (px, py), size, 0)
+    pygame.draw.circle(surface, (255, 255, 255, 180), (px - size//3, py - size//3), size//3)
+    pygame.draw.circle(surface, COLORS['white'], (int(px + math.cos(phase)*2), int(py + math.sin(phase*0.7)*1.5)), 2, 1)
+ 
+ 
+# =============================================================================
+# PARTICLE SYSTEM
+# =============================================================================
+class Particle:
+    """Beautiful multi-purpose particle (hearts, petals, sparkles, shards)."""
+    def __init__(self, x, y, vx, vy, life, color, ptype='heart', size=6):
+        self.x = x
+        self.y = y
+        self.vx = vx
+        self.vy = vy
+        self.life = life
+        self.max_life = life
+        self.color = color
+        self.ptype = ptype  # 'heart', 'petal', 'sparkle', 'shard', 'rainbow'
+        self.size = size
+        self.angle = random.uniform(0, 360)
+        self.angular_vel = random.uniform(-4, 4)
+ 
+    def update(self):
+        self.x += self.vx
+        self.y += self.vy
+        self.vy += 0.12  # gentle gravity on most particles
+        self.vx *= 0.985
+        self.vy *= 0.985
+        self.life -= 1
+        self.angle += self.angular_vel
+        if self.ptype == 'sparkle':
+            self.vy *= 0.7  # sparkles float
+ 
+    def draw(self, surface, camera_x, camera_y):
+        if self.life <= 0:
+            return
+        alpha = int(255 * (self.life / self.max_life))
+        sx = int(self.x - camera_x)
+        sy = int(self.y - camera_y)
+        s = max(2, int(self.size * (0.4 + 0.6 * self.life / self.max_life)))
+ 
+        if self.ptype == 'heart':
+            draw_heart(surface, sx, sy, s, self.color)
+        elif self.ptype == 'petal':
+            draw_rose_petal(surface, sx, sy, s, self.color, self.angle)
+        elif self.ptype == 'sparkle':
+            draw_sparkle(surface, sx, sy, s, self.color, self.life * 0.1)
+        elif self.ptype == 'shard':
+            # Broken heart shard
+            pygame.draw.polygon(surface, self.color,
+                                [(sx, sy - s), (sx - s*0.6, sy + s*0.5), (sx + s*0.6, sy + s*0.5)])
+        elif self.ptype == 'rainbow':
+            col = COLORS['rainbow'][int(self.life) % len(COLORS['rainbow'])]
+            draw_heart(surface, sx, sy, s, col)
+ 
+ 
+def spawn_heart_burst(particles, x, y, count=12, color=None, speed=3.5):
+    color = color or COLORS['hot_pink']
+    for _ in range(count):
+        ang = random.uniform(0, math.pi * 2)
+        sp = random.uniform(0.8, speed)
+        particles.append(Particle(x, y, math.cos(ang) * sp, math.sin(ang) * sp - 1.5,
+                                  random.randint(28, 52), color, 'heart', random.randint(5, 9))))
+ 
+ 
+def spawn_petals(particles, x, y, count=8):
+    for _ in range(count):
+        vx = random.uniform(-1.8, 1.8)
+        vy = random.uniform(-0.8, 0.4)
+        particles.append(Particle(x, y, vx, vy, random.randint(45, 90),
+                                  random.choice([COLORS['hot_pink'], COLORS['soft_pink'], (255, 180, 200)]),
+                                  'petal', random.randint(5, 8))))
+ 
+ 
+def spawn_sparkles(particles, x, y, count=6):
+    for _ in range(count):
+        particles.append(Particle(x, y, random.uniform(-1.2, 1.2), random.uniform(-2.5, -0.5),
+                                  random.randint(18, 35), COLORS['pastel_yellow'], 'sparkle', random.randint(3, 6))))
+ 
+ 
+def spawn_shards(particles, x, y, count=7):
+    for _ in range(count):
+        vx = random.uniform(-3.5, 3.5)
+        vy = random.uniform(-4.5, -1)
+        particles.append(Particle(x, y, vx, vy, random.randint(22, 38),
+                                  random.choice([COLORS['heart_red'], (200, 80, 110)]), 'shard', random.randint(4, 7))))
+ 
+ 
+# =============================================================================
+# PLATFORM
+# =============================================================================
+class Platform(pygame.sprite.Sprite):
+    """
+    Platform with multiple types:
+    - normal, bouncy (giant rose petals), falling, moving, bubble
+    """
+    def __init__(self, x, y, w, h, ptype='normal', move_range=0, move_speed=0):
+        super().__init__()
+        self.rect = pygame.Rect(x, y, w, h)
+        self.ptype = ptype
+        self.move_range = move_range
+        self.move_speed = move_speed
+        self.start_x = x
+        self.start_y = y
+        self.t = 0
+        self.fall_timer = 0
+        self.falling = False
+        self.vy = 0
+        self.bubble_phase = random.uniform(0, math.pi * 2)
+ 
+    def update(self):
+        self.t += 1
+        if self.ptype == 'moving':
+            # Horizontal or vertical depending on range sign
+            if self.move_range > 0:
+                self.rect.x = self.start_x + math.sin(self.t * 0.03) * self.move_range
+            else:
+                self.rect.y = self.start_y + math.sin(self.t * 0.028) * abs(self.move_range)
+        elif self.ptype == 'falling':
+            if self.falling:
+                self.vy = min(self.vy + 0.18, 6)
+                self.rect.y += self.vy
+        elif self.ptype == 'bubble':
+            self.bubble_phase += 0.06
+            self.rect.y = self.start_y + math.sin(self.bubble_phase) * 3
+ 
+    def draw(self, surface, camera_x, camera_y):
+        sx = self.rect.x - camera_x
+        sy = self.rect.y - camera_y
+        if self.ptype == 'bouncy':
+            # Giant rose petal platform
+            pygame.draw.ellipse(surface, COLORS['hot_pink'], (sx - 4, sy - 6, self.rect.width + 8, self.rect.height + 14))
+            draw_heart(surface, sx + self.rect.width//2, sy + 6, 8, COLORS['white'], outline=False)
+            pygame.draw.ellipse(surface, COLORS['soft_pink'], (sx + 6, sy + 4, self.rect.width - 12, self.rect.height - 6))
+        elif self.ptype == 'bubble':
+            draw_bubble(surface, sx + self.rect.width//2, sy + self.rect.height//2,
+                        max(12, self.rect.width//2), self.bubble_phase)
+        elif self.ptype == 'falling' and self.falling:
+            alpha = max(60, 255 - self.fall_timer * 8)
+            s = pygame.Surface((self.rect.width, self.rect.height), pygame.SRCALPHA)
+            pygame.draw.rect(s, (*COLORS['choco_brown'][:3], alpha), (0, 0, self.rect.width, self.rect.height))
+            surface.blit(s, (sx, sy))
+        else:
+            # Normal grass/ground or cave stone
+            col = COLORS['grass_green'] if self.ptype != 'cave' else (110, 100, 120)
+            pygame.draw.rect(surface, col, (sx, sy, self.rect.width, self.rect.height))
+            # Cute grass tufts or cave crystals
+            if self.ptype != 'cave':
+                for i in range(0, self.rect.width, 22):
+                    pygame.draw.polygon(surface, (50, 130, 55),
+                                        [(sx + i + 4, sy), (sx + i + 10, sy - 7), (sx + i + 16, sy)])
+            else:
+                # cave sparkles
+                if (self.t // 8) % 3 == 0:
+                    draw_sparkle(surface, sx + 14, sy + 6, 2.5, COLORS['light_purple'], self.t * 0.1)
+ 
+ 
+# =============================================================================
+# POWERUP & COLLECTIBLES
+# =============================================================================
+class PowerUp(pygame.sprite.Sprite):
+    def __init__(self, x, y, ptype='mushroom'):
+        super().__init__()
+        self.rect = pygame.Rect(x, y, 20, 20)
+        self.ptype = ptype  # 'mushroom', 'loveflower', 'lovestar'
+        self.vy = 0
+        self.t = 0
+        self.collected = False
+ 
+    def update(self, platforms):
+        self.t += 1
+        self.vy = min(self.vy + 0.35, 5)
+        self.rect.y += int(self.vy)
+        # simple platform collision
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if self.vy > 0:
+                    self.rect.bottom = p.rect.top
+                    self.vy = 0
+                break
+ 
+    def draw(self, surface, camera_x, camera_y):
+        if self.collected:
+            return
+        sx = self.rect.centerx - camera_x
+        sy = self.rect.centery - camera_y
+        if self.ptype == 'mushroom':
+            draw_mushroom(surface, sx, sy, 20)
+        elif self.ptype == 'loveflower':
+            draw_love_flower(surface, sx, sy, self.t)
+        elif self.ptype == 'lovestar':
+            draw_love_star(surface, sx, sy, self.t)
+ 
+ 
+class HeartCollectible(pygame.sprite.Sprite):
+    """Floating hearts that count toward the gate and score."""
+    def __init__(self, x, y):
+        super().__init__()
+        self.rect = pygame.Rect(x, y, 14, 14)
+        self.t = random.randint(0, 100)
+        self.collected = False
+ 
+    def update(self):
+        self.t += 1
+        self.rect.y += math.sin(self.t * 0.07) * 0.3  # gentle float
+ 
+    def draw(self, surface, camera_x, camera_y):
+        if self.collected:
+            return
+        sx = self.rect.centerx - camera_x
+        sy = self.rect.centery - camera_y + math.sin(self.t * 0.1) * 1.5
+        draw_heart(surface, sx, sy, 6, COLORS['heart_red'])
+        if (self.t // 6) % 2 == 0:
+            draw_sparkle(surface, sx + 5, sy - 4, 2, COLORS['white'], self.t * 0.2)
+ 
+ 
+# =============================================================================
+# PROJECTILES (Love Hearts + Jealous Fireballs)
+# =============================================================================
+class Projectile(pygame.sprite.Sprite):
+    def __init__(self, x, y, vx, vy, ptype='loveheart', owner='player'):
+        super().__init__()
+        self.rect = pygame.Rect(x - 5, y - 5, 10, 10)
+        self.vx = vx
+        self.vy = vy
+        self.ptype = ptype  # 'loveheart' or 'fireball'
+        self.owner = owner
+        self.life = 90 if ptype == 'loveheart' else 120
+        self.t = 0
+ 
+    def update(self):
+        self.t += 1
+        self.rect.x += int(self.vx)
+        self.rect.y += int(self.vy)
+        if self.ptype == 'loveheart':
+            self.vy += 0.22  # nice parabola
+            self.vx *= 0.995
+        else:
+            self.vy += 0.08  # jealous fireballs arc less
+        self.life -= 1
+ 
+    def draw(self, surface, camera_x, camera_y):
+        sx = self.rect.centerx - camera_x
+        sy = self.rect.centery - camera_y
+        if self.ptype == 'loveheart':
+            alpha = max(60, 255 - (90 - self.life) * 3)
+            draw_heart_projectile(surface, sx, sy, 7, alpha)
+        else:
+            draw_fireball(surface, sx, sy, 7)
+ 
+ 
+# =============================================================================
+# ENEMIES
+# =============================================================================
+class Enemy(pygame.sprite.Sprite):
+    """Base class for all cute romantic enemies."""
+    def __init__(self, x, y, etype='goomba'):
+        super().__init__()
+        self.etype = etype
+        self.rect = pygame.Rect(x, y, 22, 20)
+        if etype == 'paragoomba':
+            self.rect = pygame.Rect(x, y, 24, 22)
+        elif etype == 'koopa':
+            self.rect = pygame.Rect(x, y, 24, 26)
+        elif etype == 'piranha':
+            self.rect = pygame.Rect(x, y, 20, 28)
+        elif etype == 'thwomp':
+            self.rect = pygame.Rect(x, y, 48, 42)
+        elif etype == 'bowser':
+            self.rect = pygame.Rect(x, y, 58, 52)
+ 
+        self.vx = -1.0 if etype != 'thwomp' and etype != 'bowser' else 0
+        self.vy = 0
+        self.alive = True
+        self.state = 'normal'  # 'shell', 'friendly', 'angry' etc
+        self.t = 0
+        self.health = 1
+        self.invuln = 0
+        self.facing = -1
+        self.on_ground = False
+ 
+        # Bowser specific
+        self.phase = 1
+        self.attack_timer = 60
+        self.hurt_timer = 0
+        self.locket_hits = 0
+        self.max_locket_hits = 7
+ 
+    def update(self, platforms, player, projectiles, particles):
+        self.t += 1
+        if not self.alive:
+            return
+        if self.invuln > 0:
+            self.invuln -= 1
+ 
+        if self.etype == 'goomba':
+            self._update_goomba(platforms)
+        elif self.etype == 'paragoomba':
+            self._update_paragoomba(platforms)
+        elif self.etype == 'koopa':
+            self._update_koopa(platforms)
+        elif self.etype == 'piranha':
+            self._update_piranha(platforms, player, projectiles)
+        elif self.etype == 'thwomp':
+            self._update_thwomp(platforms, player)
+        elif self.etype == 'bowser':
+            self._update_bowser(platforms, player, projectiles, particles)
+ 
+    def _update_goomba(self, platforms):
+        self.vy = min(self.vy + GRAVITY, MAX_FALL)
+        self.rect.x += int(self.vx)
+        self._collide_x(platforms)
+        self.rect.y += int(self.vy)
+        self._collide_y(platforms)
+        if self.on_ground:
+            self.vx = self.facing * 1.1
+        # Edge detection
+        if self.on_ground:
+            probe = self.rect.move(self.facing * 14, 4)
+            on_edge = True
+            for p in platforms:
+                if probe.colliderect(p.rect):
+                    on_edge = False
+                    break
+            if on_edge:
+                self.facing *= -1
+                self.vx *= -1
+ 
+    def _update_paragoomba(self, platforms):
+        self.rect.x += int(self.vx)
+        self._collide_x(platforms)
+        self.vy = math.sin(self.t * 0.09) * 1.8 - 0.4
+        self.rect.y += int(self.vy)
+        if self.t % 70 == 0:
+            self.vx = -self.vx
+ 
+    def _update_koopa(self, platforms):
+        if self.state == 'shell':
+            self.vx *= 0.96
+            if abs(self.vx) < 0.3:
+                self.state = 'normal'
+                self.vx = self.facing * 1.2
+            self.rect.x += int(self.vx)
+            self._collide_x(platforms)
+        else:
+            self._update_goomba(platforms)
+ 
+    def _update_piranha(self, platforms, player, projectiles):
+        # Pop up and down from "pipe"
+        cycle = (self.t % 140)
+        extended = 0.0
+        if 30 < cycle < 110:
+            extended = min(1.0, (cycle - 30) / 25, (110 - cycle) / 20)
+        self.rect.height = int(14 + 16 * extended)
+        self.rect.y = self._base_y - self.rect.height + 28
+ 
+        if extended > 0.85 and random.random() < 0.04:
+            # Spit heartbreak tear
+            tear = Projectile(self.rect.centerx, self.rect.top + 6,
+                              random.uniform(-1.2, 1.2), -1.8, 'fireball', 'enemy')
+            projectiles.add(tear)
+ 
+    def _update_thwomp(self, platforms, player):
+        # Classic Thwomp behavior but heart themed
+        if self.state == 'falling':
+            self.vy = min(self.vy + 1.1, 9)
+            self.rect.y += int(self.vy)
+            if self.on_ground:
+                self.state = 'rising'
+                self.vy = -2.5
+                spawn_heart_burst([], self.rect.centerx, self.rect.bottom, 9, COLORS['soft_pink'], 2.5)
+        elif self.state == 'rising':
+            self.vy *= 0.96
+            self.rect.y += int(self.vy)
+            if self.rect.y <= self._base_y:
+                self.rect.y = self._base_y
+                self.state = 'waiting'
+                self.vy = 0
+        else:
+            # waiting - detect player below
+            if abs(player.rect.centerx - self.rect.centerx) < 70 and player.rect.y > self.rect.y:
+                self.state = 'falling'
+                self.vy = 1.5
+ 
+        self.on_ground = False
+        for p in platforms:
+            if self.rect.colliderect(p.rect) and self.vy >= 0:
+                self.rect.bottom = p.rect.top
+                self.vy = 0
+                self.on_ground = True
+                break
+ 
+    def _update_bowser(self, platforms, player, projectiles, particles):
+        self.attack_timer -= 1
+        self.hurt_timer = max(0, self.hurt_timer - 1)
+ 
+        # Simple ground collision
+        self.vy = min(self.vy + 0.55, MAX_FALL)
+        self.rect.y += int(self.vy)
+        self.on_ground = False
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if self.vy > 0:
+                    self.rect.bottom = p.rect.top
+                    self.vy = 0
+                    self.on_ground = True
+ 
+        # Phase behavior
+        if self.phase == 1:
+            if self.on_ground and self.attack_timer <= 0:
+                self.vy = -9.5
+                self.attack_timer = random.randint(55, 80)
+                if random.random() < 0.6:
+                    # Throw jealous fireball
+                    fb = Projectile(self.rect.centerx - 10, self.rect.top + 8,
+                                    -2.8 * self.facing, -2.2, 'fireball', 'bowser')
+                    projectiles.add(fb)
+            self.vx = 0
+        elif self.phase == 2:
+            # Ground slam
+            if self.on_ground and self.attack_timer <= 0:
+                self.vy = -6
+                self.attack_timer = 48
+            if self.on_ground and self.vy > 1.5:
+                # Just landed hard
+                spawn_shards(particles, self.rect.centerx, self.rect.bottom, 11)
+                self.attack_timer = 35
+            self.vx = 1.8 * self.facing
+            self.rect.x += int(self.vx)
+        elif self.phase >= 3:
+            # Rage + minion + faster
+            self.vx = 2.6 * self.facing
+            self.rect.x += int(self.vx)
+            if self.on_ground and self.attack_timer <= 0:
+                self.vy = -7.5
+                self.attack_timer = random.randint(32, 48)
+                if self.phase == 4 and random.random() < 0.55:
+                    fb = Projectile(self.rect.centerx, self.rect.top + 4,
+                                    random.uniform(-3.5, 3.5), -1.5, 'fireball', 'bowser')
+                    projectiles.add(fb)
+            # Summon minion occasionally
+            if self.t % 95 == 0 and len([e for e in [self]]) > 0:  # placeholder, actual summon in Level
+                pass
+ 
+        # Turn around at edges (simplified)
+        if self.rect.left < 180:
+            self.facing = 1
+        if self.rect.right > 620:
+            self.facing = -1
+ 
+        # Locket vulnerability handled via collision in Game
+ 
+    def _collide_x(self, platforms):
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if self.vx > 0:
+                    self.rect.right = p.rect.left
+                else:
+                    self.rect.left = p.rect.right
+                self.vx = -self.vx
+                self.facing = -self.facing
+                break
+ 
+    def _collide_y(self, platforms):
+        self.on_ground = False
+        for p in platforms:
+            if self.rect.colliderect(p.rect):
+                if self.vy > 0:
+                    self.rect.bottom = p.rect.top
+                    self.vy = 0
+                    self.on_ground = True
+                elif self.vy < 0:
+                    self.rect.top = p.rect.bottom
+                    self.vy = 0
+ 
+    def on_stomp(self, player, particles):
+        """Called when Mario stomps this enemy."""
+        if self.etype in ('goomba', 'paragoomba'):
+            self.alive = False
+            spawn_heart_burst(particles, self.rect.centerx, self.rect.centery, 6, COLORS['soft_pink'])
+            return True
+        elif self.etype == 'koopa':
+            if self.state == 'normal':
+                self.state = 'shell'
+                self.vx = 0
+                spawn_petals(particles, self.rect.centerx, self.rect.top, 4)
+                return False  # not dead yet
+            else:
+                self.alive = False
+                return True
+        elif self.etype == 'thwomp':
+            # Can't stomp thwomp
+            return False
+        return False
+ 
+    def hit_by_love_heart(self, particles):
+        """Love heart projectile hit. Some enemies get converted or drop hearts."""
+        if self.invuln > 0:
+            return False
+        self.invuln = 18
+ 
+        if self.etype in ('goomba', 'paragoomba'):
+            self.alive = False
+            spawn_heart_burst(particles, self.rect.centerx, self.rect.centery, 9, COLORS['hot_pink'])
+            return True
+        elif self.etype == 'koopa':
+            self.alive = False
+            spawn_petals(particles, self.rect.centerx, self.rect.centery, 5)
+            return True
+        elif self.etype == 'piranha':
+            self.alive = False
+            spawn_sparkles(particles, self.rect.centerx, self.rect.centery, 8)
+            return True
+        elif self.etype == 'bowser':
+            # Only locket is vulnerable - handled separately in collision check
+            return False
+        return False
+ 
+    def draw(self, surface, camera_x, camera_y):
+        if not self.alive:
+            return
+        sx = self.rect.centerx - camera_x
+        sy = self.rect.bottom - camera_y
+        if self.etype == 'goomba':
+            draw_goomba(surface, sx, sy, 22, 20, self.t, False)
+        elif self.etype == 'paragoomba':
+            draw_goomba(surface, sx, sy, 24, 22, self.t, True)
+        elif self.etype == 'koopa':
+            draw_koopa(surface, sx, sy, 24, 26, self.t, self.state == 'shell')
+        elif self.etype == 'piranha':
+            ext = (self.rect.height - 14) / 16.0
+            draw_piranha(surface, sx, sy, 20, 28, self.t, ext)
+        elif self.etype == 'thwomp':
+            draw_thwomp(surface, sx, sy, 48, 42, self.state == 'falling', self.t)
+        elif self.etype == 'bowser':
+            draw_bowser(surface, sx, sy, 58, 52, self.phase, self.hurt_timer, self.t)
+ 
+ 
+# =============================================================================
+# PLAYER
+# =============================================================================
+class Player(pygame.sprite.Sprite):
+    """
+    Mario - the hero in love.
+    Full variable jump, coyote time, jump buffer, ground pound, shooting.
+    """
+    def __init__(self, x, y):
+        super().__init__()
+        self.rect = pygame.Rect(x, y, 22, 28)  # will resize when big
+        self.vx = 0.0
+        self.vy = 0.0
+        self.on_ground = False
+        self.facing = 1
+        self.frame = 0
+ 
+        # Power states
+        self.is_big = False
+        self.has_flower = False
+        self.star_timer = 0
+        self.invuln = 0
+ 
+        # Jump feel helpers
+        self.coyote = 0
+        self.jump_buffer = 0
+        self.jump_held = False
+ 
+        # Ground pound
+        self.ground_pounding = False
+        self.gp_cooldown = 0
+ 
+        # Shooting
+        self.shoot_cooldown = 0
+ 
+        # Stats
+        self.hearts_collected = 0
+        self.lives = 3
+ 
+        # For drawing
+        self._base_height = 28
+ 
+    def reset_for_level(self, x, y):
+        self.rect.topleft = (x, y)
+        self.vx = 0
+        self.vy = 0
+        self.ground_pounding = False
+        self.coyote = 0
+        self.jump_buffer = 0
+ 
+    def resize_for_power(self):
+        old_bottom = self.rect.bottom
+        if self.is_big:
+            self.rect.height = 40
+        else:
+            self.rect.height = 28
+        self.rect.bottom = old_bottom
+ 
+    def handle_input(self, keys, just_pressed):
+        # Horizontal
+        left = keys[pygame.K_LEFT] or keys[pygame.K_a]
+        right = keys[pygame.K_RIGHT] or keys[pygame.K_d]
+        run = keys[pygame.K_LSHIFT] or keys[pygame.K_x]
+ 
+        target = 0
+        if left:
+            target = - (RUN_SPEED if run else WALK_SPEED)
+            self.facing = -1
+        if right:
+            target = (RUN_SPEED if run else WALK_SPEED)
+            self.facing = 1
+ 
+        # Accelerate
+        accel = 0.72 if self.on_ground else 0.48
+        self.vx += (target - self.vx) * accel
+ 
+        # Jump (variable height + coyote + buffer)
+        jump_pressed = keys[pygame.K_SPACE] or keys[pygame.K_w] or keys[pygame.K_UP]
+        if just_pressed.get('jump', False):
+            self.jump_buffer = JUMP_BUFFER
+ 
+        if (self.jump_buffer > 0) and (self.on_ground or self.coyote > 0) and not self.ground_pounding:
+            self.vy = JUMP_VEL
+            self.on_ground = False
+            self.coyote = 0
+            self.jump_buffer = 0
+            self.jump_held = True
+            # Small upward burst particles on jump
+            return 'jump'  # signal for particles
+ 
+        if not jump_pressed and self.jump_held and self.vy < 0:
+            self.vy *= JUMP_CUT
+            self.jump_held = False
+ 
+        if not jump_pressed:
+            self.jump_held = False
+ 
+        # Ground pound (down + in air)
+        down = keys[pygame.K_DOWN] or keys[pygame.K_s]
+        if down and not self.on_ground and not self.ground_pounding and self.gp_cooldown <= 0:
+            self.ground_pounding = True
+            self.vy = 9.5
+            self.vx *= 0.3
+            self.gp_cooldown = 18
+            return 'gp_start'
+ 
+        # Shoot love heart (Z)
+        if (keys[pygame.K_z] or keys[pygame.K_LCTRL]) and self.has_flower and self.shoot_cooldown <= 0:
+            self.shoot_cooldown = 14
+            return 'shoot'
+ 
+        return None
+ 
+    def update(self, platforms, enemies, powerups, collectibles, projectiles, particles):
+        # Timers
+        self.frame += 0.8 if abs(self.vx) > 0.6 else 0.2
+        if self.star_timer > 0:
+            self.star_timer -= 1
+        if self.invuln > 0:
+            self.invuln -= 1
+        if self.shoot_cooldown > 0:
+            self.shoot_cooldown -= 1
+        if self.gp_cooldown > 0:
+            self.gp_cooldown -= 1
+        self.coyote = max(0, self.coyote - 1)
+        self.jump_buffer = max(0, self.jump_buffer - 1)
+ 
+        # Physics
+        self.vy = min(self.vy + GRAVITY, MAX_FALL)
+        speed_cap = RUN_SPEED + 1.2 if self.star_timer > 0 else RUN_SPEED
+        self.vx = max(-speed_cap, min(speed_cap, self.vx))
+ 
+        # Horizontal move + collide
+        self.rect.x += int(self.vx)
+        self._collide(platforms, 'x')
+ 
+        # Vertical move + collide
+        prev_on_ground = self.on_ground
+        self.rect.y += int(self.vy)
+        self.on_ground = False
+        self._collide(platforms, 'y')
+ 
+        if self.on_ground:
+            self.vx *= FRICTION
+            self.coyote = COYOTE_TIME
+            if self.ground_pounding:
+                self.ground_pounding = False
+                # Big heart explosion on landing
+                spawn_heart_burst(particles, self.rect.centerx, self.rect.bottom, 18, COLORS['hot_pink'], 4.5)
+                spawn_petals(particles, self.rect.centerx, self.rect.bottom - 4, 7)
+                # Damage nearby enemies
+                for e in enemies:
+                    if abs(e.rect.centerx - self.rect.centerx) < 58 and e.rect.bottom >= self.rect.bottom - 4:
+                        if e.etype not in ('thwomp', 'bowser'):
+                            e.alive = False
+                            spawn_shards(particles, e.rect.centerx, e.rect.centery, 5)
+        else:
+            self.vx *= AIR_FRICTION
+ 
+        # Ground pound fast fall
+        if self.ground_pounding and self.vy < 9:
+            self.vy = 9.5
+ 
+        # Collect hearts
+        for c in list(collectibles):
+            if not c.collected and self.rect.colliderect(c.rect):
+                c.collected = True
+                self.hearts_collected += 1
+                spawn_sparkles(particles, c.rect.centerx, c.rect.centery, 5)
+                spawn_heart_burst(particles, c.rect.centerx, c.rect.centery, 4, COLORS['soft_pink'], 2.2)
+ 
+        # Powerups
+        for p in list(powerups):
+            if p.collected:
+                continue
+            if self.rect.colliderect(p.rect):
+                p.collected = True
+                if p.ptype == 'mushroom':
+                    if not self.is_big:
+                        self.is_big = True
+                        self.resize_for_power()
+                    spawn_heart_burst(particles, p.rect.centerx, p.rect.centery, 7)
+                elif p.ptype == 'loveflower':
+                    self.has_flower = True
+                    spawn_sparkles(particles, p.rect.centerx, p.rect.centery, 12)
+                elif p.ptype == 'lovestar':
+                    self.star_timer = 60 * 10  # 10 seconds
+                    self.invuln = 30
+                    spawn_heart_burst(particles, p.rect.centerx, p.rect.centery, 22, COLORS['pastel_gold'], 5)
+ 
+        # Enemy collisions
+        for e in list(enemies):
+            if not e.alive or e.invuln > 0:
+                continue
+            if self.rect.colliderect(e.rect):
+                if self.star_timer > 0:
+                    e.alive = False
+                    spawn_heart_burst(particles, e.rect.centerx, e.rect.centery, 8, COLORS['gold'])
+                    continue
+ 
+                # Stomp check (player falling + above enemy)
+                if self.vy > 0.5 and self.rect.bottom - 6 < e.rect.top + 8:
+                    stomped = e.on_stomp(self, particles)
+                    self.vy = -9.5 if stomped else -4
+                    self.on_ground = False
+                    if stomped and e.etype != 'koopa':
+                        self.hearts_collected += 1
+                else:
+                    # Take damage
+                    if self.invuln <= 0:
+                        self._take_damage(particles)
+ 
+        # Projectiles vs player (enemy fireballs)
+        for proj in list(projectiles):
+            if proj.owner == 'bowser' or proj.owner == 'enemy':
+                if self.rect.colliderect(proj.rect) and self.invuln <= 0 and self.star_timer <= 0:
+                    proj.life = 0
+                    self._take_damage(particles)
+ 
+    def _take_damage(self, particles):
+        if self.star_timer > 0:
+            return
+        spawn_shards(particles, self.rect.centerx, self.rect.centery, 6)
+        if self.is_big:
+            self.is_big = False
+            self.has_flower = False
+            self.resize_for_power()
+            self.invuln = 55
+        else:
+            # Die (handled by Game)
+            self.invuln = 30
+            return 'die'
+ 
+    def try_shoot(self, projectiles, particles):
+        if not self.has_flower or self.shoot_cooldown > 0:
+            return
+        # Shoot in facing direction with nice arc
+        speed = 5.2 + abs(self.vx) * 0.15
+        vx = self.facing * speed
+        vy = -2.2 if self.on_ground else -1.4
+        heart = Projectile(self.rect.centerx + self.facing * 12, self.rect.top + 4, vx, vy, 'loveheart', 'player')
+        projectiles.add(heart)
+        spawn_sparkles(particles, heart.rect.centerx, heart.rect.centery, 3)
+        self.shoot_cooldown = 13
+ 
+    def _collide(self, platforms, axis):
+        for platform in platforms:
+            if self.rect.colliderect(platform.rect):
+                p = platform
+                if axis == 'x':
+                    if self.vx > 0:
+                        self.rect.right = p.rect.left
+                    elif self.vx < 0:
+                        self.rect.left = p.rect.right
+                    self.vx = 0
+                else:
+                    if self.vy > 0:
+                        self.rect.bottom = p.rect.top
+                        self.vy = 0
+                        self.on_ground = True
+                        if platform.ptype == 'bouncy':
+                            self.vy = -14.5  # super bouncy rose petals
+                            self.on_ground = False
+                            spawn_petals([], self.rect.centerx, self.rect.bottom, 5)
+                        if platform.ptype == 'falling' and not platform.falling:
+                            platform.falling = True
+                            platform.fall_timer = 0
+                    elif self.vy < 0:
+                        self.rect.top = p.rect.bottom
+                        self.vy = 0
+ 
+    def draw(self, surface, camera_x, camera_y):
+        sx = self.rect.centerx - camera_x
+        sy = self.rect.bottom - camera_y
+        draw_mario(surface, sx, sy, 22, self._base_height,
+                   facing=self.facing,
+                   is_big=self.is_big,
+                   has_flower=self.has_flower,
+                   star_timer=self.star_timer,
+                   frame=self.frame,
+                   on_ground=self.on_ground)
+        # Extra rainbow hearts when star active
+        if self.star_timer > 0 and (int(self.star_timer) % 3 == 0):
+            draw_heart(surface, sx - 10, sy - 22, 4, COLORS['pastel_yellow'])
+            draw_heart(surface, sx + 11, sy - 18, 3, COLORS['hot_pink'])
+ 
+ 
+# =============================================================================
+# LEVEL
+# =============================================================================
+class Level:
+    """
+    Contains all level data, platforms, enemies, collectibles, etc.
+    Camera logic lives here for simplicity.
+    """
+    def __init__(self, level_num, player_start):
+        self.level_num = level_num
+        self.player_start = player_start
+        self.width = 2400 if level_num < 3 else 2100
+        self.height = 600
+ 
+        self.platforms = pygame.sprite.Group()
+        self.enemies = pygame.sprite.Group()
+        self.powerups = pygame.sprite.Group()
+        self.collectibles = pygame.sprite.Group()
+        self.projectiles = pygame.sprite.Group()
+ 
+        self.particles = []
+        self.camera_x = 0.0
+        self.camera_y = 0.0
+        self.required_hearts = 5 if level_num == 1 else 0
+        self.hearts_collected_in_level = 0  # tracked via player
+        self.goal_rect = pygame.Rect(self.width - 120, 380, 70, 110)
+        self.gate_open = False
+        self.boss_active = False
+        self.boss = None
+ 
+        self._build_level()
+ 
+    def _build_level(self):
+        if self.level_num == 1:
+            self._build_level1()
+        elif self.level_num == 2:
+            self._build_level2()
+        else:
+            self._build_level3()
+ 
+    def _add_platform(self, x, y, w, h, ptype='normal', move_range=0, move_speed=0):
+        p = Platform(x, y, w, h, ptype, move_range, move_speed)
+        self.platforms.add(p)
+        return p
+ 
+    def _build_level1(self):
+        """Level 1 - Blossom Love Garden (bright, flowery, outdoor)"""
+        # Ground
+        self._add_platform(0, 520, 900, 80)
+        self._add_platform(1050, 520, 1400, 80)
+ 
+        # Flower platforms
+        self._add_platform(220, 420, 90, 18, 'bouncy')
+        self._add_platform(380, 340, 70, 18, 'bouncy')
+        self._add_platform(560, 260, 80, 18, 'bouncy')
+        self._add_platform(780, 380, 100, 18, 'bouncy')
+ 
+        # Moving petal platforms
+        self._add_platform(980, 300, 80, 18, 'moving', 70)
+        self._add_platform(1200, 220, 70, 18, 'moving', -55)
+ 
+        # Secret heart area (climb high)
+        self._add_platform(300, 160, 60, 14)
+        self._add_platform(420, 120, 140, 14)
+ 
+        # More platforms leading to gate
+        self._add_platform(1380, 420, 80, 16)
+        self._add_platform(1550, 350, 90, 16, 'bouncy')
+        self._add_platform(1720, 280, 70, 16)
+        self._add_platform(1900, 360, 110, 16)
+        self._add_platform(2080, 300, 80, 16, 'moving', 45)
+ 
+        # Heart gate area
+        self._add_platform(2200, 420, 200, 100, 'normal')
+ 
+        # Enemies
+        self.enemies.add(Enemy(480, 490, 'goomba'))
+        self.enemies.add(Enemy(720, 490, 'goomba'))
+        self.enemies.add(Enemy(1020, 280, 'paragoomba'))
+        self.enemies.add(Enemy(1480, 490, 'goomba'))
+        self.enemies.add(Enemy(1750, 250, 'paragoomba'))
+ 
+        # Powerups
+        self.powerups.add(PowerUp(340, 380, 'mushroom'))
+        self.powerups.add(PowerUp(810, 340, 'loveflower'))
+        self.powerups.add(PowerUp(1350, 380, 'mushroom'))
+ 
+        # Hearts (some in secret)
+        for hx, hy in [(260, 500), (620, 220), (880, 340), (1120, 180), (430, 90), (510, 90), (2050, 260)]:
+            self.collectibles.add(HeartCollectible(hx, hy))
+ 
+        # Goal (Heart Gate)
+        self.goal_rect = pygame.Rect(2260, 340, 60, 180)
+ 
+    def _build_level2(self):
+        """Level 2 - Sweetheart Chocolate Cave (tight, dark, precise)"""
+        # Cave floor + ceiling
+        self._add_platform(0, 540, 700, 60, 'cave')
+        self._add_platform(820, 540, 1600, 60, 'cave')
+        self._add_platform(0, 0, 2400, 40, 'cave')
+ 
+        # Narrow passages and platforms
+        self._add_platform(180, 430, 70, 16, 'cave')
+        self._add_platform(340, 360, 55, 14, 'cave')
+        self._add_platform(480, 280, 60, 14, 'cave')
+        self._add_platform(620, 380, 50, 14, 'falling')
+        self._add_platform(780, 300, 65, 14, 'cave')
+ 
+        # Moving and bubble lifts
+        self._add_platform(950, 220, 80, 16, 'moving', -60)
+        self._add_platform(1120, 380, 70, 16, 'bubble')
+        self._add_platform(1280, 260, 70, 16, 'bubble')
+        self._add_platform(1450, 170, 90, 16, 'moving', 55)
+ 
+        # Lower path with precision
+        self._add_platform(1620, 420, 55, 14, 'falling')
+        self._add_platform(1750, 340, 60, 14, 'cave')
+        self._add_platform(1900, 450, 70, 14, 'cave')
+ 
+        # Enemies (more aggressive)
+        self.enemies.add(Enemy(260, 510, 'goomba'))
+        self.enemies.add(Enemy(550, 250, 'paragoomba'))
+        self.enemies.add(Enemy(920, 510, 'koopa'))
+        self.enemies.add(Enemy(1190, 340, 'piranha'))
+        self.enemies.add(Enemy(1580, 510, 'goomba'))
+        self.enemies.add(Enemy(1820, 310, 'paragoomba'))
+ 
+        # Powerups
+        self.powerups.add(PowerUp(420, 320, 'loveflower'))
+        self.powerups.add(PowerUp(980, 180, 'mushroom'))
+        self.powerups.add(PowerUp(1700, 400, 'lovestar'))
+ 
+        # Hearts (some hard to reach)
+        for hx, hy in [(120, 500), (390, 320), (710, 240), (1060, 140), (1380, 120), (1680, 400), (2000, 410)]:
+            self.collectibles.add(HeartCollectible(hx, hy))
+ 
+        self.goal_rect = pygame.Rect(2220, 420, 80, 120)
+ 
+    def _build_level3(self):
+        """Level 3 - Heart Castle (mix indoor/outdoor + boss arena)"""
+        # Castle floor + walls
+        self._add_platform(0, 520, 620, 80)
+        self._add_platform(700, 520, 1500, 80)
+ 
+        # Castle platforms and ledges
+        self._add_platform(120, 400, 80, 16)
+        self._add_platform(280, 310, 70, 16)
+        self._add_platform(450, 220, 60, 16, 'moving', 40)
+        self._add_platform(620, 340, 90, 16)
+ 
+        # Upper battlements
+        self._add_platform(850, 280, 70, 16)
+        self._add_platform(1020, 200, 80, 16, 'moving', -50)
+        self._add_platform(1200, 300, 65, 16)
+        self._add_platform(1380, 220, 70, 16)
+ 
+        # Pre-boss area
+        self._add_platform(1580, 380, 80, 16)
+        self._add_platform(1750, 300, 90, 16)
+        self._add_platform(1930, 380, 70, 16)
+ 
+        # Big Thwomps (heart statues)
+        tw1 = Enemy(520, 200, 'thwomp')
+        tw1._base_y = 200
+        self.enemies.add(tw1)
+ 
+        tw2 = Enemy(980, 140, 'thwomp')
+        tw2._base_y = 140
+        self.enemies.add(tw2)
+ 
+        # Normal enemies
+        self.enemies.add(Enemy(220, 490, 'koopa'))
+        self.enemies.add(Enemy(780, 490, 'goomba'))
+        self.enemies.add(Enemy(1120, 270, 'paragoomba'))
+        self.enemies.add(Enemy(1460, 490, 'koopa'))
+ 
+        # Powerups before boss
+        self.powerups.add(PowerUp(380, 270, 'loveflower'))
+        self.powerups.add(PowerUp(890, 240, 'mushroom'))
+        self.powerups.add(PowerUp(1320, 160, 'lovestar'))
+ 
+        # Hearts
+        for hx, hy in [(80, 480), (310, 270), (580, 180), (920, 150), (1150, 260), (1340, 180), (1680, 340)]:
+            self.collectibles.add(HeartCollectible(hx, hy))
+ 
+        # Boss will be spawned when player reaches trigger
+        self.goal_rect = pygame.Rect(2050, 380, 90, 140)
+        self.boss_trigger_x = 1650
+ 
+    def spawn_boss(self):
+        if self.boss is None:
+            self.boss = Enemy(1850, 380, 'bowser')
+            self.boss._base_y = 380
+            self.enemies.add(self.boss)
+            self.boss_active = True
+ 
+    def update(self, player, particles):
+        # Update all sprites
+        for p in self.platforms:
+            p.update()
+        for e in self.enemies:
+            e.update(self.platforms, player, self.projectiles, particles)
+        for pup in self.powerups:
+            pup.update(self.platforms)
+        for c in self.collectibles:
+            c.update()
+        for proj in list(self.projectiles):
+            proj.update()
+            if proj.life <= 0:
+                self.projectiles.remove(proj)
+ 
+        # Clean dead enemies
+        for e in list(self.enemies):
+            if not e.alive:
+                if random.random() < 0.6:
+                    spawn_petals(particles, e.rect.centerx, e.rect.centery, 3)
+                self.enemies.remove(e)
+ 
+        # Level 1 heart gate logic
+        if self.level_num == 1:
+            if player.hearts_collected >= self.required_hearts:
+                self.gate_open = True
+ 
+        # Level 3 boss spawn
+        if self.level_num == 3 and not self.boss_active and player.rect.x > self.boss_trigger_x:
+            self.spawn_boss()
+ 
+        # Camera (smooth follow with slight lookahead)
+        target_x = player.rect.centerx - WIDTH * 0.42
+        if player.facing > 0:
+            target_x += 30
+        self.camera_x += (target_x - self.camera_x) * 0.08
+        self.camera_x = max(0, min(self.width - WIDTH, self.camera_x))
+        self.camera_y = 0  # fixed vertical for classic feel
+ 
+    def draw_background(self, surface, camera_x):
+        """Parallax romantic background"""
+        # Sky gradient (different per level)
+        if self.level_num == 1:
+            top = COLORS['sky_pink']
+            bot = (200, 230, 255)
+        elif self.level_num == 2:
+            top = (80, 70, 110)
+            bot = (50, 45, 75)
+        else:
+            top = COLORS['sunset_orange']
+            bot = COLORS['sunset_purple']
+ 
+        for y in range(HEIGHT):
+            t = y / HEIGHT
+            r = int(top[0] * (1 - t) + bot[0] * t)
+            g = int(top[1] * (1 - t) + bot[1] * t)
+            b = int(top[2] * (1 - t) + bot[2] * t)
+            pygame.draw.line(surface, (r, g, b), (0, y), (WIDTH, y))
+ 
+        # Parallax layer 1 - distant heart clouds
+        for i in range(5):
+            cx = ((i * 280 + int(camera_x * 0.15)) % (WIDTH + 200)) - 80
+            cy = 70 + (i % 2) * 30
+            s = 22 + (i % 3) * 4
+            draw_heart(surface, cx, cy, s, (*COLORS['white'], 70))
+ 
+        # Parallax layer 2 - hills with heart vines
+        off = int(camera_x * 0.35)
+        pygame.draw.ellipse(surface, COLORS['grass_green'], (-120 - off % 200, 380, 380, 260))
+        pygame.draw.ellipse(surface, COLORS['dark_green'], (220 - off % 280, 400, 420, 240))
+        # Heart vines on hills
+        for vx in range(-80, WIDTH + 100, 110):
+            draw_heart(surface, vx - off % 110, 430 + ((vx // 110) % 2) * 20, 5, (255, 140, 170, 110))
+ 
+        # Parallax layer 3 - foreground flowers / ribbons (level 1)
+        if self.level_num == 1:
+            off3 = int(camera_x * 0.7)
+            for i in range(-1, 6):
+                fx = (i * 160 - off3 % 160) + 30
+                draw_heart(surface, fx, 510, 7, COLORS['soft_pink'])
+                pygame.draw.line(surface, (180, 80, 120), (fx, 505), (fx, 530), 2)
+ 
+        # Cave crystals (level 2)
+        if self.level_num == 2:
+            off2 = int(camera_x * 0.5)
+            for cx in range(60, WIDTH, 130):
+                draw_sparkle(surface, (cx - off2 % 90), 120 + (cx % 40), 4, COLORS['light_purple'], pygame.time.get_ticks() * 0.005)
+ 
+        # Castle silhouette (level 3)
+        if self.level_num == 3:
+            offc = int(camera_x * 0.25)
+            pygame.draw.polygon(surface, (90, 60, 100), [(300 - offc, 300), (340 - offc, 180), (380 - offc, 300)])
+            pygame.draw.polygon(surface, (90, 60, 100), [(480 - offc, 310), (520 - offc, 160), (560 - offc, 310)])
+            draw_heart(surface, 520 - offc, 155, 6, COLORS['heart_red'])
+ 
+    def draw(self, surface, camera_x, player):
+        self.draw_background(surface, camera_x)
+ 
+        # Platforms
+        for p in self.platforms:
+            p.draw(surface, camera_x, 0)
+ 
+        # Collectibles (behind enemies for nice layering)
+        for c in self.collectibles:
+            c.draw(surface, camera_x, 0)
+ 
+        # Powerups
+        for pup in self.powerups:
+            pup.draw(surface, camera_x, 0)
+ 
+        # Enemies
+        for e in self.enemies:
+            e.draw(surface, camera_x, 0)
+ 
+        # Projectiles
+        for proj in self.projectiles:
+            proj.draw(surface, camera_x, 0)
+ 
+        # Heart Gate (Level 1)
+        if self.level_num == 1:
+            gx = self.goal_rect.x - camera_x
+            gy = self.goal_rect.y
+            # Gate pillars
+            col = COLORS['hot_pink'] if self.gate_open else (140, 80, 110)
+            pygame.draw.rect(surface, col, (gx, gy, 18, 140))
+            pygame.draw.rect(surface, col, (gx + 42, gy, 18, 140))
+            # Gate top arch + hearts
+            pygame.draw.arc(surface, col, (gx - 4, gy - 30, 86, 70), 0, math.pi, 6)
+            if self.gate_open:
+                draw_heart(surface, gx + 30, gy + 30, 9, COLORS['white'])
+                # Open - draw sparkles
+                draw_sparkle(surface, gx + 15, gy + 50, 3, COLORS['white'], pygame.time.get_ticks() * 0.01)
+            else:
+                # Locked bars
+                for i in range(4):
+                    pygame.draw.line(surface, (100, 60, 80), (gx + 12, gy + 20 + i * 28),
+                                     (gx + 46, gy + 20 + i * 28), 3)
+                # Progress indicator
+                need = max(0, self.required_hearts - player.hearts_collected)
+                txt = f"Need {need} more hearts"
+                font = pygame.font.SysFont("arial", 14)
+                surface.blit(font.render(txt, True, COLORS['white']), (gx - 10, gy - 22))
+ 
+        # Goal flag / door (other levels)
+        if self.level_num != 1 or self.gate_open:
+            gx = self.goal_rect.x - camera_x
+            gy = self.goal_rect.y
+            pygame.draw.rect(surface, COLORS['pastel_gold'], (gx + 8, gy, 22, 90))
+            draw_heart(surface, gx + 19, gy + 25, 8, COLORS['heart_red'])
+            pygame.draw.polygon(surface, COLORS['soft_pink'], [(gx + 30, gy + 10), (gx + 70, gy + 35), (gx + 30, gy + 60)])
+ 
+        # Particles (front)
+        for part in self.particles[:]:
+            part.draw(surface, camera_x, 0)
+ 
+    def check_goal(self, player):
+        if self.level_num == 1 and not self.gate_open:
+            return False
+        return player.rect.colliderect(self.goal_rect)
+ 
+ 
+# =============================================================================
+# GAME (main state machine + loop)
+# =============================================================================
+class GameState(Enum):
+    TITLE = auto()
+    PLAYING = auto()
+    PAUSED = auto()
+    GAME_OVER = auto()
+    ENDING = auto()
+ 
+ 
+class Game:
+    def __init__(self):
+        pygame.init()
+        pygame.display.set_caption("Mario Tình Yêu - A Romantic Platformer")
+        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        self.clock = pygame.time.Clock()
+        self.font = pygame.font.SysFont("arial", 18)
+        self.big_font = pygame.font.SysFont("arial", 42, bold=True)
+        self.title_font = pygame.font.SysFont("arial", 64, bold=True)
+ 
+        self.state = GameState.TITLE
+        self.level = None
+        self.player = None
+        self.current_level_num = 1
+        self.score = 0
+ 
+        # Ending scene data
+        self.ending_timer = 0
+        self.ending_phase = 0  # 0=approach, 1=dialogue, 2=hearts, 3=final text
+        self.dialogue_lines = [
+            ("Mario", "Peach à... Suốt hành trình này, em không chỉ là công chúa cần giải cứu. Em là người em yêu nhất trên đời."),
+            ("Peach", "Mario... Anh là anh hùng của em. Em cũng yêu anh từ lâu rồi."),
+        ]
+        self.current_line = 0
+        self.char_index = 0
+        self.ending_particles = []
+ 
+        # Input tracking
+        self.keys = pygame.key.get_pressed()
+        self.prev_keys = self.keys
+        self.just_pressed = {}
+ 
+        # Title particles
+        self.title_particles = []
+        for _ in range(26):
+            self.title_particles.append(Particle(random.randint(80, WIDTH-80), random.randint(140, 320),
+                                                 random.uniform(-0.6, 0.6), random.uniform(-0.4, 0.4),
+                                                 random.randint(80, 160), COLORS['hot_pink'], 'heart', random.randint(4, 9)))
+ 
+    def start_level(self, level_num):
+        self.current_level_num = level_num
+        start_x, start_y = 80, 440
+        if level_num == 2:
+            start_x, start_y = 60, 480
+        if level_num == 3:
+            start_x, start_y = 60, 450
+ 
+        self.player = Player(start_x, start_y)
+        self.level = Level(level_num, (start_x, start_y))
+        self.player.hearts_collected = 0  # per level for gate, but we keep total score too
+        self.state = GameState.PLAYING
+ 
+    def handle_events(self):
+        self.just_pressed = {}
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    if self.state == GameState.PLAYING:
+                        self.state = GameState.PAUSED
+                    elif self.state == GameState.PAUSED:
+                        self.state = GameState.PLAYING
+                    else:
+                        return False
+                if event.key in (pygame.K_SPACE, pygame.K_w, pygame.K_UP):
+                    self.just_pressed['jump'] = True
+                if event.key == pygame.K_p and self.state in (GameState.PLAYING, GameState.PAUSED):
+                    self.state = GameState.PAUSED if self.state == GameState.PLAYING else GameState.PLAYING
+                if event.key == pygame.K_RETURN:
+                    if self.state == GameState.TITLE:
+                        self.start_level(1)
+                    elif self.state == GameState.GAME_OVER:
+                        self.__init__()  # full reset
+                        self.state = GameState.TITLE
+                    elif self.state == GameState.ENDING:
+                        if self.ending_phase >= 3:
+                            self.__init__()
+                            self.state = GameState.TITLE
+            if event.type == pygame.MOUSEBUTTONDOWN and self.state == GameState.ENDING:
+                if self.ending_phase >= 3:
+                    mx, my = pygame.mouse.get_pos()
+                    # Replay button
+                    if 220 < mx < 380 and 480 < my < 530:
+                        self.start_level(1)
+                    # Menu
+                    if 430 < mx < 580 and 480 < my < 530:
+                        self.__init__()
+                        self.state = GameState.TITLE
+        return True
+ 
+    def update(self):
+        self.keys = pygame.key.get_pressed()
+        prev = self.prev_keys
+ 
+        if self.state == GameState.TITLE:
+            for p in self.title_particles:
+                p.update()
+                if p.life <= 0:
+                    p.x = random.randint(80, WIDTH-80)
+                    p.y = random.randint(140, 320)
+                    p.life = random.randint(70, 150)
+                    p.max_life = p.life
+            return
+ 
+        if self.state == GameState.PAUSED:
+            return
+ 
+        if self.state == GameState.GAME_OVER:
+            return
+ 
+        if self.state == GameState.ENDING:
+            self._update_ending()
+            return
+ 
+        # === PLAYING ===
+        action = self.player.handle_input(self.keys, self.just_pressed)
+ 
+        if action == 'shoot':
+            self.player.try_shoot(self.level.projectiles, self.level.particles)
+        if action == 'jump':
+            spawn_petals(self.level.particles, self.player.rect.centerx, self.player.rect.bottom, 3)
+        if action == 'gp_start':
+            spawn_shards(self.level.particles, self.player.rect.centerx, self.player.rect.centery + 6, 5)
+ 
+        # Update level + player
+        self.level.update(self.player, self.level.particles)
+ 
+        die_signal = self.player.update(
+            self.level.platforms, self.level.enemies, self.level.powerups,
+            self.level.collectibles, self.level.projectiles, self.level.particles
+        )
+ 
+        # Check player death
+        if die_signal == 'die' or self.player.rect.top > HEIGHT + 40:
+            self._player_died()
+ 
+        # Check boss locket hits (special)
+        if self.level.boss and self.level.boss.alive:
+            boss = self.level.boss
+            locket_rect = pygame.Rect(boss.rect.centerx - 12, boss.rect.centery - 4, 24, 22)
+            for proj in list(self.level.projectiles):
+                if proj.owner == 'player' and proj.rect.colliderect(locket_rect):
+                    proj.life = 0
+                    boss.hurt_timer = 18
+                    boss.locket_hits += 1
+                    spawn_heart_burst(self.level.particles, locket_rect.centerx, locket_rect.centery, 7, COLORS['white'], 3)
+                    if boss.locket_hits >= boss.max_locket_hits:
+                        boss.alive = False
+                        spawn_heart_burst(self.level.particles, boss.rect.centerx, boss.rect.centery, 35, COLORS['pastel_gold'], 6)
+                        self.score += 500
+ 
+        # Check goal
+        if self.level.check_goal(self.player):
+            if self.current_level_num < 3:
+                self.current_level_num += 1
+                self.score += self.player.hearts_collected * 10
+                self.start_level(self.current_level_num)
+            else:
+                # Beat the game
+                self.state = GameState.ENDING
+                self.ending_timer = 0
+                self.ending_phase = 0
+ 
+        # Update particles
+        for p in self.level.particles[:]:
+            p.update()
+            if p.life <= 0:
+                self.level.particles.remove(p)
+ 
+        # Bowser phase progression
+        if self.level.boss and self.level.boss.alive:
+            b = self.level.boss
+            if b.locket_hits >= 3 and b.phase < 2:
+                b.phase = 2
+            if b.locket_hits >= 5 and b.phase < 3:
+                b.phase = 3
+            if b.locket_hits >= 6 and b.phase < 4:
+                b.phase = 4
+ 
+        self.prev_keys = self.keys
+ 
+    def _player_died(self):
+        self.player.lives -= 1
+        spawn_shards(self.level.particles, self.player.rect.centerx, self.player.rect.centery, 9)
+        if self.player.lives <= 0:
+            self.state = GameState.GAME_OVER
+        else:
+            # Respawn at level start with reduced power
+            sx, sy = self.level.player_start
+            self.player.reset_for_level(sx, sy)
+            self.player.is_big = False
+            self.player.has_flower = False
+            self.player.star_timer = 0
+            self.player.invuln = 45
+            self.player.resize_for_power()
+            # Reset some level state lightly
+            for c in self.level.collectibles:
+                c.collected = False
+            self.player.hearts_collected = 0
+ 
+    def _update_ending(self):
+        self.ending_timer += 1
+        # Spawn massive romantic particles
+        if self.ending_timer % 3 == 0:
+            for _ in range(4):
+                self.ending_particles.append(Particle(random.randint(120, WIDTH-120), random.randint(200, 520),
+                                                      random.uniform(-1.5, 1.5), random.uniform(-3.2, -0.8),
+                                                      random.randint(55, 95), random.choice([COLORS['hot_pink'], COLORS['soft_pink'], COLORS['pastel_gold']]),
+                                                      random.choice(['heart', 'petal']), random.randint(5, 10)))
+        for p in self.ending_particles[:]:
+            p.update()
+            if p.life <= 0:
+                self.ending_particles.remove(p)
+ 
+        # Dialogue typing
+        if self.ending_phase == 0 and self.ending_timer > 45:
+            self.ending_phase = 1
+        if self.ending_phase == 1:
+            if self.ending_timer % 2 == 0 and self.char_index < len(self.dialogue_lines[self.current_line][1]):
+                self.char_index += 1
+            if self.just_pressed.get('jump') or self.keys[pygame.K_SPACE]:
+                if self.char_index >= len(self.dialogue_lines[self.current_line][1]):
+                    self.current_line += 1
+                    self.char_index = 0
+                    if self.current_line >= len(self.dialogue_lines):
+                        self.ending_phase = 2
+                        self.ending_timer = 0
+                else:
+                    self.char_index = len(self.dialogue_lines[self.current_line][1])
+        if self.ending_phase == 2 and self.ending_timer > 70:
+            self.ending_phase = 3
+ 
+    def draw(self):
+        self.screen.fill(COLORS['black'])
+ 
+        if self.state == GameState.TITLE:
+            self._draw_title()
+        elif self.state == GameState.PLAYING or self.state == GameState.PAUSED:
+            self._draw_playing()
+            if self.state == GameState.PAUSED:
+                self._draw_pause_overlay()
+        elif self.state == GameState.GAME_OVER:
+            self._draw_game_over()
+        elif self.state == GameState.ENDING:
+            self._draw_ending()
+ 
+        pygame.display.flip()
+ 
+    def _draw_title(self):
+        # Beautiful gradient sky
+        for y in range(HEIGHT):
+            t = y / HEIGHT
+            r = int(255 * (1-t*0.3) + 180 * t)
+            g = int(160 * (1-t) + 120 * t)
+            b = int(220 * (1-t*0.4) + 200 * t)
+            pygame.draw.line(self.screen, (r, g, b), (0, y), (WIDTH, y))
+ 
+        # Title particles
+        for p in self.title_particles:
+            p.draw(self.screen, 0, 0)
+ 
+        # Title
+        title = self.title_font.render("MARIO TÌNH YÊU", True, COLORS['heart_red'])
+        self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 110))
+ 
+        subtitle = self.font.render("A Romantic Retro Platformer", True, COLORS['hot_pink'])
+        self.screen.blit(subtitle, (WIDTH//2 - subtitle.get_width()//2, 175))
+ 
+        # Big heart under title
+        draw_heart(self.screen, WIDTH//2, 260, 32, COLORS['hot_pink'])
+ 
+        # Instructions
+        lines = [
+            "Arrow Keys / A D  •  Move",
+            "Space / W / Up  •  Jump (hold for higher)",
+            "Shift / X  •  Run     Z  •  Shoot Love (after Flower)",
+            "Down / S (in air)  •  Ground Pound",
+            "",
+            "Press ENTER to begin your love story",
+            "P during game = Pause"
+        ]
+        y = 320
+        for line in lines:
+            txt = self.font.render(line, True, COLORS['white'])
+            self.screen.blit(txt, (WIDTH//2 - txt.get_width()//2, y))
+            y += 26
+ 
+        # Footer
+        foot = self.font.render("Made with ❤️ in pure Pygame - No external assets in v1", True, COLORS['soft_pink'])
+        self.screen.blit(foot, (WIDTH//2 - foot.get_width()//2, HEIGHT - 45))
+ 
+    def _draw_playing(self):
+        # Level
+        self.level.draw(self.screen, int(self.level.camera_x), self.player)
+ 
+        # Player (drawn after level so on top)
+        self.player.draw(self.screen, int(self.level.camera_x), 0)
+ 
+        # HUD
+        self._draw_hud()
+ 
+    def _draw_hud(self):
+        # Lives (hearts)
+        for i in range(self.player.lives):
+            draw_heart(self.screen, 30 + i * 28, 28, 9, COLORS['heart_red'])
+ 
+        # Level + score
+        lv = self.font.render(f"World {self.current_level_num}-1", True, COLORS['white'])
+        self.screen.blit(lv, (WIDTH - 140, 18))
+ 
+        sc = self.font.render(f"Hearts: {self.player.hearts_collected}", True, COLORS['hot_pink'])
+        self.screen.blit(sc, (WIDTH - 140, 40))
+ 
+        # Power indicators
+        if self.player.has_flower:
+            draw_love_flower(self.screen, 60, 62, pygame.time.get_ticks() * 0.01)
+            txt = self.font.render("Love Shot Ready (Z)", True, COLORS['hot_pink'])
+            self.screen.blit(txt, (82, 52))
+        if self.player.star_timer > 0:
+            txt = self.font.render(f"★ STAR {self.player.star_timer // 60 + 1}s", True, COLORS['pastel_gold'])
+            self.screen.blit(txt, (WIDTH//2 - 60, 18))
+ 
+        # Big Mario indicator
+        if self.player.is_big:
+            txt = self.font.render("BIG", True, COLORS['mario_blue'])
+            self.screen.blit(txt, (WIDTH - 60, 62))
+ 
+    def _draw_pause_overlay(self):
+        s = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        s.fill((0, 0, 0, 160))
+        self.screen.blit(s, (0, 0))
+        txt = self.big_font.render("PAUSED", True, COLORS['white'])
+        self.screen.blit(txt, (WIDTH//2 - txt.get_width()//2, HEIGHT//2 - 40))
+        sub = self.font.render("Press P or ESC to continue • Love is patient", True, COLORS['soft_pink'])
+        self.screen.blit(sub, (WIDTH//2 - sub.get_width()//2, HEIGHT//2 + 20))
+ 
+    def _draw_game_over(self):
+        # Soft pink gradient
+        for y in range(HEIGHT):
+            pygame.draw.line(self.screen, (60 + y//5, 30 + y//8, 50 + y//6), (0, y), (WIDTH, y))
+        txt = self.big_font.render("Tình yêu chưa thắng...", True, COLORS['heart_red'])
+        self.screen.blit(txt, (WIDTH//2 - txt.get_width()//2, HEIGHT//2 - 70))
+        sub = self.font.render("Try again nhé! Press ENTER to return to title", True, COLORS['white'])
+        self.screen.blit(sub, (WIDTH//2 - sub.get_width()//2, HEIGHT//2 + 10))
+        draw_heart(self.screen, WIDTH//2, HEIGHT//2 + 70, 18, COLORS['soft_pink'])
+ 
+    def _draw_ending(self):
+        # Romantic sunset balcony
+        for y in range(HEIGHT):
+            t = y / HEIGHT
+            r = int(255 * (1 - t*0.2) + 120 * t)
+            g = int(140 * (1 - t*0.3) + 90 * t)
+            b = int(190 * (1 - t*0.5) + 160 * t)
+            pygame.draw.line(self.screen, (r, g, b), (0, y), (WIDTH, y))
+ 
+        # Balcony floor and railing
+        pygame.draw.rect(self.screen, (120, 80, 90), (0, 480, WIDTH, 120))
+        for i in range(0, WIDTH, 38):
+            pygame.draw.rect(self.screen, (90, 60, 70), (i, 470, 18, 18))
+            pygame.draw.line(self.screen, (200, 160, 170), (i + 9, 470), (i + 9, 420), 3)
+ 
+        # Distant castle towers
+        pygame.draw.polygon(self.screen, (110, 70, 95), [(120, 480), (160, 280), (200, 480)])
+        pygame.draw.polygon(self.screen, (110, 70, 95), [(580, 480), (620, 260), (660, 480)])
+        draw_heart(self.screen, 620, 255, 8, COLORS['heart_red'])
+ 
+        # Mario and Peach
+        mario_x = 280 + min(60, self.ending_timer * 0.6)
+        peach_x = 520 - min(60, self.ending_timer * 0.6)
+        draw_mario(self.screen, mario_x, 445, 22, 28, facing=1, is_big=True, has_flower=True, frame=self.ending_timer * 0.04)
+        draw_peach(self.screen, peach_x, 445, 28, 38, self.ending_timer * 0.03, holding_hands=(self.ending_phase >= 2))
+ 
+        # Particles
+        for p in self.ending_particles:
+            p.draw(self.screen, 0, 0)
+ 
+        # Dialogue
+        if self.ending_phase >= 1:
+            y = 160
+            for i, (speaker, text) in enumerate(self.dialogue_lines):
+                shown = text if i < self.current_line or self.ending_phase > 1 else text[:self.char_index]
+                color = COLORS['mario_red'] if speaker == "Mario" else COLORS['hot_pink']
+                name = self.font.render(f"{speaker}:", True, color)
+                self.screen.blit(name, (80, y))
+                line = self.font.render(shown, True, COLORS['white'])
+                self.screen.blit(line, (80, y + 22))
+                y += 70
+ 
+        # Final message
+        if self.ending_phase >= 3:
+            msg = "VÀ HỌ SỐNG HẠNH PHÚC MÃI MÃI VỀ SAU ❤️"
+            big = self.big_font.render(msg, True, COLORS['heart_red'])
+            # Gentle pulse
+            scale = 1.0 + 0.03 * math.sin(self.ending_timer * 0.08)
+            scaled = pygame.transform.smoothscale(big, (int(big.get_width() * scale), int(big.get_height() * scale)))
+            self.screen.blit(scaled, (WIDTH//2 - scaled.get_width()//2, 320))
+ 
+            # Buttons
+            pygame.draw.rect(self.screen, COLORS['hot_pink'], (220, 480, 160, 50), border_radius=8)
+            pygame.draw.rect(self.screen, COLORS['pastel_gold'], (430, 480, 150, 50), border_radius=8)
+            b1 = self.font.render("Chơi lại", True, COLORS['white'])
+            b2 = self.font.render("Về menu", True, COLORS['black'])
+            self.screen.blit(b1, (260, 495))
+            self.screen.blit(b2, (460, 495))
+ 
+        # Sparkles on final text
+        if self.ending_phase >= 3:
+            for i in range(5):
+                draw_sparkle(self.screen, 200 + i * 90, 310 + (i % 2) * 20, 4, COLORS['white'], self.ending_timer * 0.1 + i)
+ 
+    def run(self):
+        running = True
+        while running:
+            running = self.handle_events()
+            self.update()
+            self.draw()
+            self.clock.tick(FPS)
+        pygame.quit()
+        sys.exit()
+ 
+ 
+if __name__ == "__main__":
+    Game().run()
